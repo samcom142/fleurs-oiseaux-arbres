@@ -65,6 +65,8 @@ header .wrap{display:flex;align-items:center;justify-content:space-between;gap:1
 .chip button,.place button:not(.btn){width:44px;height:44px;border:0;border-radius:99px;background:none;font-size:24px;line-height:1;cursor:pointer}
 .chip button:hover,.place button:not(.btn):hover{background:#0001}
 .chip button:disabled,.place button:disabled{opacity:.25;cursor:default}
+#adminBar .pub{background:#ffd54a;color:#221a26}
+#keyDlg ol{padding-left:22px;margin:14px 0}#keyDlg li{margin-bottom:8px}#keyDlg a{color:var(--cat);font-weight:650}#keyDlg input{margin:6px 0 10px}
 #orderHelp{font-size:15px;color:#d8cfdc}
 
 #grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(250px,100%),1fr));gap:20px;padding-block:28px 48px}

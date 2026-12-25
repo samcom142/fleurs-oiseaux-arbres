@@ -33,8 +33,10 @@
       <p><b>Espace admin</b><span id="saveNote">Les modifications sont gardées sur cet appareil.</span></p>
       <div class="row">
         <button class="btn" id="addBtn"></button>
+        <button class="btn pub" id="pubBtn" hidden></button>
         <button class="btn line" id="exportBtn">Sauvegarder dans un fichier</button>
         <button class="btn line" id="importBtn">Restaurer un fichier</button>
+        <button class="btn line" id="keyDrop" hidden>Oublier la clé GitHub</button>
         <button class="btn line" id="quitAdmin">Quitter l’admin</button>
         <input type="file" id="importFile" accept=".json,application/json" hidden>
       </div>
@@ -146,6 +148,24 @@
     </fieldset>
     <p id="pages"></p>
     <div class="row end"><button type="button" class="btn line" data-close>Annuler</button><button class="btn" id="goPrint">Imprimer</button></div>
+  </form>
+</dialog>
+
+<dialog id="keyDlg" aria-labelledby="keyT">
+  <form id="keyForm">
+    <h2 id="keyT">Clé GitHub</h2>
+    <p>À faire une seule fois par appareil. Cette clé prouve à GitHub que c’est bien vous qui modifiez le site.</p>
+    <ol>
+      <li><a id="keyLink" target="_blank" rel="noopener">Ouvrez la page de création de clé</a>, connecté à votre compte.</li>
+      <li>Sous « Repository access », choisissez « Only select repositories », puis <b id="keyRepo"></b>.</li>
+      <li>Sous « Permissions », vérifiez que « Contents » est sur « Read and write ».</li>
+      <li>Appuyez sur « Generate token », copiez la clé et collez-la ici.</li>
+    </ol>
+    <label for="ghKey">Votre clé</label>
+    <input id="ghKey" type="password" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="github_pat_…" required>
+    <p>Elle reste sur cet appareil. Ne la donnez à personne et ne l’envoyez pas par message.</p>
+    <p class="err" id="keyErr" role="alert"></p>
+    <div class="row end"><button type="button" class="btn line" data-close>Annuler</button><button class="btn">Mettre en ligne</button></div>
   </form>
 </dialog>
 

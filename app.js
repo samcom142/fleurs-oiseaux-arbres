@@ -38,10 +38,85 @@ const BASE = ITEMS.map(i => ({...i, ...TEXTES[i.id]}));
 const CATKEY = 'ordre:categories';
 let db = null, edits = new Map(), items = [], cats = Object.keys(CATS);
 const req = r => new Promise((ok, ko) => { r.onsuccess = () => ok(r.result); r.onerror = () => ko(r.error); });
-/* Deux rangements possibles :
+/* Trois rangements possibles :
    - publié sur Claude (CLOUD) : base partagée, les visiteurs voient les changements ;
-   - ailleurs (GitHub Pages, fichier local) : IndexedDB, sur cet appareil seulement. */
+   - GitHub Pages (GH) : brouillon dans IndexedDB, puis « Mettre en ligne » l'écrit dans modifs.json du dépôt ;
+   - fichier local : IndexedDB, sur cet appareil seulement. */
 const CLOUD = typeof window.claude?.use === 'function';
+const GH = !CLOUD && /^[\w-]+\.github\.io$/.test(location.hostname) && location.pathname.split('/')[1]
+  ? {owner: location.hostname.split('.')[0], repo: location.pathname.split('/')[1], branch: 'gh-pages'} : null;
+// GH : ce qui est en ligne (remote) et ce qui attend sur cet appareil (local). edits = les deux réunis.
+let remote = new Map(), local = new Map();
+const KEY = 'cle-github';
+const key = {
+  get() { try { return localStorage.getItem(KEY); } catch { return this.v; } },
+  set(v) { this.v = v; try { localStorage.setItem(KEY, v); } catch {} },
+  drop() { this.v = null; try { localStorage.removeItem(KEY); } catch {} },
+};
+const combine = () => {
+  edits = new Map(remote);
+  for (const [id, e] of local) e.reset ? edits.delete(id) : edits.set(id, e);
+};
+async function api(path, body) {
+  const res = await fetch(`https://api.github.com/repos/${GH.owner}/${GH.repo}/contents/${path}${body ? '' : `?ref=${GH.branch}`}`, {
+    method: body ? 'PUT' : 'GET', cache: 'no-store',
+    headers: {Accept: 'application/vnd.github+json', Authorization: `Bearer ${key.get()}`},
+    body: body && JSON.stringify({...body, branch: GH.branch}),
+  });
+  if (!res.ok) throw Object.assign(new Error(`GitHub ${res.status}`), {status: res.status});
+  return res.json();
+}
+const b64 = async blob => (await toData(blob)).split(',')[1];
+async function readOnline() {
+  const f = await api('modifs.json');
+  const text = new TextDecoder().decode(Uint8Array.from(atob(f.content.replace(/\s/g, '')), c => c.charCodeAt(0)));
+  return {sha: f.sha, map: new Map(readEdits(JSON.parse(text).edits))};
+}
+async function loadGh() {
+  try {
+    // Avec la clé on lit directement le dépôt ; sinon le fichier publié, à jour après une ou deux minutes.
+    remote = key.get() ? (await readOnline()).map : await loadPublished();
+  } catch { remote = await loadPublished().catch(() => new Map()); }
+}
+const loadPublished = async () => new Map(readEdits((await (await fetch('modifs.json', {cache: 'no-cache'})).json()).edits));
+async function publish() {
+  const todo = new Map(local);
+  for (const [id, e] of todo) {
+    if (!e.photos?.some(p => p.blob)) continue;
+    const photos = [];
+    for (const p of e.photos) {
+      if (!p.blob) { photos.push(p); continue; }
+      const name = `ajouts/${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}.jpg`;
+      await api(name, {message: 'Photo ajoutée depuis l’admin', content: await b64(p.blob)});
+      photos.push({src: name});
+    }
+    // Gardé tout de suite : si la suite échoue, la photo ne sera pas renvoyée.
+    const sent = {...e, photos};
+    if (local.get(id) === e) { await idb([[id, sent]]); local.set(id, sent); }
+    todo.set(id, sent);
+  }
+  for (let n = 0; ; n++) {
+    const {sha, map} = await readOnline();
+    for (const [id, e] of todo) e.reset ? map.delete(id) : map.set(id, e);
+    const text = JSON.stringify({version: 1, edits: [...map.values()]}, null, 1);
+    try {
+      await api('modifs.json', {message: 'Modifications depuis l’admin', sha, content: await b64(new Blob([text]))});
+      remote = map; break;
+    } catch (e) { if (e.status !== 409 || n > 3) throw e; } // modifié entre-temps ailleurs : on relit et on recommence
+  }
+  const done = [...todo].filter(([id, e]) => local.get(id) === e).map(([id]) => [id, null]);
+  await idb(done); for (const [id] of done) local.delete(id);
+  combine(); merge(); render();
+}
+function renderGh() {
+  if (!GH) return;
+  const n = local.size;
+  $('pubBtn').hidden = false; $('pubBtn').disabled = !n;
+  $('pubBtn').textContent = n ? `Mettre en ligne (${n})` : 'Tout est en ligne';
+  $('keyDrop').hidden = !key.get();
+  $('saveNote').textContent = n ? 'Vos modifications sont encore seulement sur cet appareil. Appuyez sur « Mettre en ligne » pour les montrer à tous.'
+    : 'Les modifications mises en ligne sont visibles sur tous les appareils.';
+}
 const col = {ref: null, assets: null, ready: false};
 const docId = id => id.replace(':', '_');
 async function openCloud() {
@@ -90,19 +165,26 @@ async function openDb() {
     const r = indexedDB.open('fleurs-oiseaux-arbres', 1);
     r.onupgradeneeded = () => r.result.createObjectStore('edits', {keyPath: 'id'});
     db = await req(r);
-    for (const e of await req(db.transaction('edits').objectStore('edits').getAll())) edits.set(e.id, e);
+    for (const e of await req(db.transaction('edits').objectStore('edits').getAll())) (GH ? local : edits).set(e.id, e);
   } catch { db = null; }
-  if (!db) $('saveNote').textContent = 'Attention : ce navigateur ne garde pas les modifications après fermeture.';
+  if (GH) { await loadGh(); combine(); }
+  else if (!db) $('saveNote').textContent = 'Attention : ce navigateur ne garde pas les modifications après fermeture.';
 }
 async function save(list) {
   if (CLOUD) list = await saveCloud(list);
+  // Retirer une fiche déjà en ligne : il faut le noter, sinon elle reviendrait.
+  if (GH) list = list.map(([id, e]) => [id, e || (remote.has(id) ? {id, reset: true} : null)]);
+  await idb(list);
+  for (const [id, e] of list) { const m = GH ? local : edits; e ? m.set(id, e) : m.delete(id); }
+  if (GH) combine();
+  merge(); render();
+}
+async function idb(list) {
   if (db) await new Promise((ok, ko) => {
     const t = db.transaction('edits', 'readwrite');
     for (const [id, e] of list) e ? t.objectStore('edits').put(e) : t.objectStore('edits').delete(id);
     t.oncomplete = ok; t.onerror = t.onabort = () => ko(t.error);
   });
-  for (const [id, e] of list) e ? edits.set(id, e) : edits.delete(id);
-  merge(); render();
 }
 const sortBy = (list, key, idOf) => {
   const rank = new Map((edits.get(key)?.ordre || []).map((id, n) => [id, n]));
@@ -119,7 +201,8 @@ function merge() {
 const urls = new WeakMap();
 const src = p => {
   if (p.asset) return '/_blob/' + encodeURIComponent(p.asset);
-  if (!p.blob) return p.src;
+  // Une photo ajoutée est lisible tout de suite dans le dépôt, avant la fin de la mise en ligne.
+  if (!p.blob) return GH && p.src.startsWith('ajouts/') ? `https://raw.githubusercontent.com/${GH.owner}/${GH.repo}/${GH.branch}/${p.src}` : p.src;
   if (!urls.has(p.blob)) urls.set(p.blob, URL.createObjectURL(p.blob));
   return urls.get(p.blob);
 };
@@ -139,6 +222,7 @@ function render() {
   $('tabs').innerHTML = cats.map(c => `<a href="#${c}" ${c === cat ? 'aria-current="page"' : ''}>${CATS[c].fr}</a>`).join('');
   $('adminBar').hidden = !admin;
   $('adminBtn').hidden = admin;
+  renderGh();
   $('addBtn').textContent = CATS[cat].add;
   $('catOrder').innerHTML = '<b>Ordre des catégories</b>' + cats.map((c, n) => `<span class="chip">
     <button data-cat="${c}" data-d="-1" ${n ? '' : 'disabled'} aria-label="Mettre ${CATS[c].fr} avant">‹</button>${CATS[c].fr}
@@ -527,6 +611,16 @@ const texts = x => {
   if (Array.isArray(x.util)) o.util = x.util.map(String);
   return o;
 };
+const photo = p => p.data ? {blob: toBlob(p.data)} : BASEPHOTOS.get(p.src) || (/^ajouts\/[\w-]+\.jpg$/.test(p.src) ? {src: p.src} : null);
+const BASEPHOTOS = new Map(ITEMS.flatMap(i => i.photos.map(p => [p.src, p])));
+// Lit et contrôle une liste de modifications (fichier de sauvegarde ou modifs.json).
+const readEdits = list => list.map(x => {
+  if (typeof x.id !== 'string') throw 0;
+  if (x.id.startsWith('ordre:')) return [x.id, {id: x.id, ordre: x.ordre.map(String)}];
+  if (x.deleted) return [x.id, {id: x.id, deleted: true}];
+  if (!CATS[x.cat] || !x.fr || !x.ar) throw 0;
+  return [x.id, {id: x.id, cat: x.cat, fr: String(x.fr), ar: String(x.ar), photos: x.photos.map(photo).filter(Boolean), created: +x.created || 0, ...texts(x)}];
+});
 const toData = b => new Promise((ok, ko) => { const r = new FileReader(); r.onload = () => ok(r.result); r.onerror = ko; r.readAsDataURL(b); });
 const toBlob = d => { const b = atob(d.split(',')[1]), a = Uint8Array.from(b, c => c.charCodeAt(0)); return new Blob([a], {type: 'image/jpeg'}); };
 $('exportBtn').onclick = async () => {
@@ -542,20 +636,35 @@ $('importFile').addEventListener('change', async e => {
   const f = e.target.files[0]; e.target.value = '';
   if (!f) return;
   let list;
-  try {
-    const base = new Map(ITEMS.flatMap(i => i.photos.map(p => [p.src, p])));
-    list = JSON.parse(await f.text()).edits.map(x => {
-      if (typeof x.id !== 'string') throw 0;
-      if (x.deleted) return [x.id, {id: x.id, deleted: true}];
-      if (x.id.startsWith('ordre:')) return [x.id, {id: x.id, ordre: x.ordre.map(String)}];
-      if (!CATS[x.cat] || !x.fr || !x.ar) throw 0;
-      const photos = x.photos.map(p => p.data ? {blob: toBlob(p.data)} : base.get(p.src)).filter(Boolean);
-      return [x.id, {id: x.id, cat: x.cat, fr: String(x.fr), ar: String(x.ar), photos, created: +x.created || 0, ...texts(x)}];
-    });
+  try { list = readEdits(JSON.parse(await f.text()).edits);
   } catch { return toast('Ce fichier n’est pas une sauvegarde de ce site.'); }
   const old = new Map(edits), next = new Map(list);
   const all = m => [...new Set([...old.keys(), ...next.keys()])].map(id => [id, m.get(id) || null]);
   if (await store(all(next))) toast('Sauvegarde restaurée.', () => store(all(old)));
+});
+
+/* Mettre en ligne (GitHub Pages) */
+async function goOnline() {
+  if (!key.get()) { $('keyForm').reset(); $('keyErr').textContent = ''; $('keyDlg').showModal(); return; }
+  const b = $('pubBtn'); b.disabled = true; b.textContent = 'Mise en ligne…';
+  try { await publish(); toast('C’est en ligne. Les autres appareils le verront dans quelques minutes.'); }
+  catch (e) {
+    if ([401, 403, 404].includes(e.status)) {
+      key.drop(); $('keyForm').reset(); $('keyDlg').showModal();
+      $('keyErr').textContent = 'GitHub refuse cette clé. Vérifiez qu’elle vise ce dépôt, avec « Contents : Read and write », et qu’elle n’a pas expiré.';
+    } else toast('Mise en ligne impossible. Vérifiez votre connexion et réessayez : rien n’est perdu.');
+    render();
+  }
+}
+$('pubBtn').onclick = goOnline;
+$('keyDrop').onclick = () => { key.drop(); render(); toast('Clé oubliée sur cet appareil.'); };
+if (GH) $('keyLink').href = `https://github.com/settings/personal-access-tokens/new?name=${GH.repo}&target_name=${GH.owner}&expires_in=366&contents=write`;
+if (GH) $('keyRepo').textContent = GH.repo;
+$('keyForm').addEventListener('submit', e => {
+  e.preventDefault();
+  const v = $('ghKey').value.trim();
+  if (!/^(github_pat_|ghp_)\w+$/.test(v)) return void ($('keyErr').textContent = 'Une clé GitHub commence par « github_pat_ ».');
+  key.set(v); $('keyForm').reset(); $('keyDlg').close(); goOnline();
 });
 
 /* ---------- Crédits et entrée ---------- */
