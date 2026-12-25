@@ -22,17 +22,8 @@
 <div id="app" hidden>
   <header>
     <div class="wrap">
-      <nav id="tabs" aria-label="Catégories">
-        <a href="#fleurs">Fleurs <span lang="ar" dir="rtl">زهور</span></a>
-        <a href="#oiseaux">Oiseaux <span lang="ar" dir="rtl">طيور</span></a>
-        <a href="#arbres">Arbres <span lang="ar" dir="rtl">أشجار</span></a>
-      </nav>
-      <div class="tools">
-        <label class="sr" for="q">Rechercher</label>
-        <input id="q" type="search" placeholder="Rechercher un nom" autocomplete="off">
-        <button class="btn line" id="selAll">Tout sélectionner</button>
-        <button class="btn line" id="adminBtn">Espace admin</button>
-      </div>
+      <nav id="tabs" aria-label="Catégories"></nav>
+      <button class="btn line" id="adminBtn">Espace admin</button>
     </div>
   </header>
 
@@ -46,13 +37,32 @@
         <button class="btn line" id="quitAdmin">Quitter l’admin</button>
         <input type="file" id="importFile" accept=".json,application/json" hidden>
       </div>
+      <div class="row" id="catOrder" role="group" aria-label="Ordre des catégories"></div>
+      <p id="orderHelp">Pour changer l’ordre des fiches : utilisez les flèches, tapez un numéro de position, ou faites glisser une fiche avec la souris.</p>
     </div>
   </section>
 
-  <main class="wrap">
-    <ul id="grid"></ul>
-    <p id="empty" hidden></p>
-  </main>
+  <div id="list">
+    <section id="hero">
+      <div class="wrap">
+        <div>
+          <h1 id="hFr"></h1><p id="hAr" lang="ar" dir="rtl"></p>
+          <div class="tools">
+            <label class="sr" for="q">Rechercher</label>
+            <input id="q" type="search" placeholder="Rechercher un nom" autocomplete="off">
+            <button class="btn line" id="selAll">Tout sélectionner</button>
+          </div>
+        </div>
+        <div id="heroPics" aria-hidden="true"></div>
+      </div>
+    </section>
+    <main class="wrap">
+      <ul id="grid"></ul>
+      <p id="empty" hidden></p>
+    </main>
+  </div>
+
+  <main id="fiche" hidden></main>
 
   <footer class="wrap">
     <button class="link" id="creditsBtn">Crédits des photos</button>
@@ -93,6 +103,18 @@
       <div><label for="eFr">Nom en français</label><input id="eFr" required maxlength="60" autocomplete="off"></div>
       <div><label for="eAr">Nom en arabe</label><input id="eAr" required maxlength="60" lang="ar" dir="rtl" autocomplete="off"></div>
     </div>
+    <label for="eDesc">Description</label>
+    <textarea id="eDesc" rows="4" maxlength="900"></textarea>
+    <label for="eUtil">Utilité <small>Une ligne par utilité.</small></label>
+    <textarea id="eUtil" rows="4" maxlength="900"></textarea>
+    <div class="two">
+      <div><label for="eSci">Nom scientifique</label><input id="eSci" maxlength="80" autocomplete="off"></div>
+      <div><label for="eTaille">Taille</label><input id="eTaille" maxlength="80" autocomplete="off"></div>
+      <div><label for="ePeriode" id="ePerL"></label><input id="ePeriode" maxlength="120" autocomplete="off"></div>
+      <div><label for="eLieu">Où le trouver</label><input id="eLieu" maxlength="120" autocomplete="off"></div>
+    </div>
+    <label for="eAttention">Attention <small>Danger ou précaution, si besoin.</small></label>
+    <input id="eAttention" maxlength="200" autocomplete="off">
     <p class="lab">Photos <small>La première photo est la principale.</small></p>
     <ul id="ePhotos"></ul>
     <label class="btn line file">Ajouter des photos<input type="file" id="eFile" accept="image/*" multiple></label>
@@ -107,7 +129,7 @@
 
 <dialog id="printDlg" aria-labelledby="printT">
   <form id="printForm">
-    <h2 id="printT">Imprimer la sélection</h2>
+    <h2 id="printT"></h2>
     <fieldset><legend>Taille</legend>
       <label><input type="radio" name="size" value="1"> Grand, 1 par page</label>
       <label><input type="radio" name="size" value="4" checked> Moyen, 4 par page</label>
@@ -116,6 +138,10 @@
     <fieldset><legend>Photos</legend>
       <label><input type="radio" name="ph" value="1" checked> La photo principale</label>
       <label><input type="radio" name="ph" value="all"> Toutes les photos</label>
+    </fieldset>
+    <fieldset><legend>Texte</legend>
+      <label><input type="radio" name="tx" value="0" checked> Les noms seulement</label>
+      <label><input type="radio" name="tx" value="1"> Les noms, la description et l’utilité</label>
     </fieldset>
     <p id="pages"></p>
     <div class="row end"><button type="button" class="btn line" data-close>Annuler</button><button class="btn" id="goPrint">Imprimer</button></div>
@@ -133,6 +159,7 @@
 <div id="print"></div>
 
 <script src="data.js"></script>
+<script src="textes.js"></script>
 <script src="app.js"></script>
 </body>
 </html>

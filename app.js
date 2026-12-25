@@ -2,9 +2,9 @@
 {
 const $ = id => document.getElementById(id);
 const CATS = {
-  fleurs:  {add: 'Ajouter une fleur', one: 'fleur'},
-  oiseaux: {add: 'Ajouter un oiseau', one: 'oiseau'},
-  arbres:  {add: 'Ajouter un arbre',  one: 'arbre'},
+  fleurs:  {fr: 'Fleurs',  ar: 'زهور',  add: 'Ajouter une fleur', per: 'Floraison'},
+  oiseaux: {fr: 'Oiseaux', ar: 'طيور',  add: 'Ajouter un oiseau', per: 'Période'},
+  arbres:  {fr: 'Arbres',  ar: 'أشجار', add: 'Ajouter un arbre',  per: 'Saison'},
 };
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
 const norm = s => s.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f\u064b-\u0652]/g, '').replace(/œ/g, 'oe').replace(/[أإآ]/g, 'ا');
@@ -31,8 +31,12 @@ const mem = {
 
 /* ---------- Données ----------
    ITEMS (data.js) = la base livrée avec le site.
-   edits = ce que l'admin a changé : id -> fiche modifiée/ajoutée, ou {deleted:true}. */
-let db = null, edits = new Map(), items = [];
+   TEXTES (textes.js) = description, utilité, etc. de chaque fiche.
+   edits = ce que l'admin a changé : id -> fiche modifiée/ajoutée, ou {deleted:true}.
+   Les ordres choisis sont aussi dans edits : 'ordre:fleurs'... et 'ordre:categories' -> {ordre: [ids]}. */
+const BASE = ITEMS.map(i => ({...i, ...TEXTES[i.id]}));
+const CATKEY = 'ordre:categories';
+let db = null, edits = new Map(), items = [], cats = Object.keys(CATS);
 const req = r => new Promise((ok, ko) => { r.onsuccess = () => ok(r.result); r.onerror = () => ko(r.error); });
 async function openDb() {
   try {
@@ -52,10 +56,17 @@ async function save(list) {
   for (const [id, e] of list) e ? edits.set(id, e) : edits.delete(id);
   merge(); render();
 }
+const sortBy = (list, key, idOf) => {
+  const rank = new Map((edits.get(key)?.ordre || []).map((id, n) => [id, n]));
+  // Ce qui n'est pas encore classé (nouvelle fiche) reste devant.
+  return list.map((x, n) => [rank.get(idOf(x)) ?? -1, n, x]).sort((a, b) => a[0] - b[0] || a[1] - b[1]).map(x => x[2]);
+};
 function merge() {
-  const base = new Set(ITEMS.map(i => i.id));
-  const added = [...edits.values()].filter(e => !base.has(e.id)).sort((a, b) => b.created - a.created);
-  items = [...added, ...ITEMS.map(i => edits.get(i.id) || i)].filter(i => !i.deleted);
+  const base = new Set(BASE.map(i => i.id));
+  const added = [...edits.values()].filter(e => !e.ordre && !base.has(e.id)).sort((a, b) => b.created - a.created);
+  const all = [...added, ...BASE.map(i => ({...i, ...edits.get(i.id)}))].filter(i => !i.deleted);
+  cats = sortBy(Object.keys(CATS), CATKEY, c => c);
+  items = cats.flatMap(c => sortBy(all.filter(i => i.cat === c), 'ordre:' + c, i => i.id));
 }
 const urls = new WeakMap();
 const src = p => {
@@ -65,31 +76,127 @@ const src = p => {
 };
 
 /* ---------- Affichage ---------- */
-let cat = 'fleurs', admin = false;
+let cat = 'fleurs', admin = false, page = null;
 let sel = new Set(JSON.parse(mem.get('sel') || '[]'));
+const inCat = () => items.filter(i => i.cat === cat);
 const shown = () => {
   const q = norm($('q').value.trim());
-  return items.filter(i => i.cat === cat && (!q || norm(i.fr).includes(q) || norm(i.ar).includes(q)));
+  return inCat().filter(i => !q || norm(i.fr).includes(q) || norm(i.ar).includes(q));
 };
+// Teinte de la fiche (1 à 5) : suit la place dans la liste, donc deux voisines diffèrent.
+const tint = i => 't' + (items.filter(x => x.cat === i.cat).indexOf(i) % 5 + 1);
 function render() {
   document.body.dataset.cat = cat;
-  for (const a of $('tabs').children) a.hash === '#' + cat ? a.setAttribute('aria-current', 'page') : a.removeAttribute('aria-current');
+  $('tabs').innerHTML = cats.map(c => `<a href="#${c}" ${c === cat ? 'aria-current="page"' : ''}>${CATS[c].fr}</a>`).join('');
   $('adminBar').hidden = !admin;
   $('adminBtn').hidden = admin;
   $('addBtn').textContent = CATS[cat].add;
-  const list = shown();
-  $('grid').innerHTML = list.map(i => `
-    <li class="card ${sel.has(i.id) ? 'on' : ''}" data-id="${esc(i.id)}">
-      <div class="frame"><button class="mosaic n${Math.min(i.photos.length, 3)}" aria-label="Voir les photos : ${esc(i.fr)}">${
-        i.photos.slice(0, 3).map(p => `<img src="${esc(src(p))}" alt="" loading="lazy">`).join('') || 'Pas de photo'}</button>
-      <label class="pick"><input type="checkbox" ${sel.has(i.id) ? 'checked' : ''} aria-label="Sélectionner ${esc(i.fr)}">Choisir</label></div>
-      <div class="names"><h3>${esc(i.fr)}</h3><p lang="ar" dir="rtl">${esc(i.ar)}</p></div>
-      ${admin ? '<button class="btn line ed">Modifier</button>' : ''}
-    </li>`).join('');
-  $('empty').hidden = list.length > 0;
-  $('empty').textContent = $('q').value.trim() ? 'Aucun nom ne correspond à cette recherche.' : 'Cette catégorie est vide. Ajoutez une fiche depuis l’espace admin.';
+  $('catOrder').innerHTML = '<b>Ordre des catégories</b>' + cats.map((c, n) => `<span class="chip">
+    <button data-cat="${c}" data-d="-1" ${n ? '' : 'disabled'} aria-label="Mettre ${CATS[c].fr} avant">‹</button>${CATS[c].fr}
+    <button data-cat="${c}" data-d="1" ${n < cats.length - 1 ? '' : 'disabled'} aria-label="Mettre ${CATS[c].fr} après">›</button></span>`).join('');
+  const it = page && items.find(i => i.id === page);
+  $('fiche').hidden = !it; $('list').hidden = !!it;
+  document.title = it ? `${it.fr} · Fleurs, oiseaux et arbres` : 'Fleurs, oiseaux et arbres';
+  if (it) renderFiche(it); else renderList();
   renderSel();
 }
+function renderList() {
+  const list = shown(), all = inCat();
+  $('hFr').textContent = CATS[cat].fr; $('hAr').textContent = CATS[cat].ar;
+  $('heroPics').innerHTML = all.filter(i => i.photos.length).slice(0, 3).map(i => `<img src="${esc(src(i.photos[0]))}" alt="">`).join('');
+  $('grid').innerHTML = list.map(i => {
+    const n = all.indexOf(i);
+    return `<li class="card ${tint(i)}" data-id="${esc(i.id)}" ${admin ? 'draggable="true"' : ''}>
+      <a class="photo" href="#${esc(i.id)}" draggable="false" tabindex="-1" aria-hidden="true">${i.photos[0] ? `<img src="${esc(src(i.photos[0]))}" alt="" loading="lazy" draggable="false">` : 'Pas de photo'}</a>
+      <label class="pick"><input type="checkbox" aria-label="Sélectionner ${esc(i.fr)}">Choisir</label>
+      <a class="names" href="#${esc(i.id)}" draggable="false"><h3>${esc(i.fr)}</h3><p lang="ar" dir="rtl">${esc(i.ar)}</p></a>
+      ${admin ? `<div class="place">
+        <button data-move="-1" ${n ? '' : 'disabled'} aria-label="Avancer ${esc(i.fr)}">‹</button>
+        <input type="number" inputmode="numeric" min="1" max="${all.length}" value="${n + 1}" aria-label="Position de ${esc(i.fr)}">
+        <button data-move="1" ${n < all.length - 1 ? '' : 'disabled'} aria-label="Reculer ${esc(i.fr)}">›</button>
+        <button class="btn ed">Modifier</button></div>` : ''}
+    </li>`;
+  }).join('');
+  $('empty').hidden = list.length > 0;
+  $('empty').textContent = $('q').value.trim() ? 'Aucun nom ne correspond à cette recherche.' : 'Cette catégorie est vide. Ajoutez une fiche depuis l’espace admin.';
+}
+
+/* ---------- Fiche détaillée ---------- */
+function renderFiche(i) {
+  const all = inCat(), n = all.indexOf(i), prev = all[(n - 1 + all.length) % all.length], next = all[(n + 1) % all.length];
+  const facts = [['Taille', i.taille], [CATS[cat].per, i.periode], ['Où le trouver', i.lieu]].filter(f => f[1]);
+  $('fiche').className = tint(i);
+  $('fiche').innerHTML = `<div class="top"><div class="wrap">
+    <a class="back" href="#${cat}">‹ ${CATS[cat].fr}</a>
+    <div class="gal">
+      <button class="big" data-photo="0" aria-label="Agrandir la photo">${i.photos[0] ? `<img src="${esc(src(i.photos[0]))}" alt="${esc(i.fr)}">` : 'Pas de photo'}</button>
+      ${i.photos.length > 1 ? `<div class="thumbs">${i.photos.map((p, k) => `<button data-thumb="${k}" aria-label="Photo ${k + 1}" ${k ? '' : 'aria-current="true"'}><img src="${esc(src(p))}" alt=""></button>`).join('')}</div>` : ''}
+    </div>
+    <div class="info">
+      <h1>${esc(i.fr)}</h1><p class="ar" lang="ar" dir="rtl">${esc(i.ar)}</p>
+      ${i.sci ? `<p class="sci" lang="la">${esc(i.sci)}</p>` : ''}
+      ${i.desc ? `<p class="desc">${esc(i.desc)}</p>` : '<p class="desc">Pas encore de description.</p>'}
+      <div class="row"><button class="btn" id="fSel"></button><button class="btn line" id="fPrint">Imprimer cette fiche</button>${admin ? '<button class="btn line" id="fEdit">Modifier</button>' : ''}</div>
+    </div></div></div>
+    <div class="wrap more">
+      ${i.util?.length ? `<section class="util"><h2>Utilité</h2><ul>${i.util.map(u => `<li>${esc(u)}</li>`).join('')}</ul></section>` : ''}
+      ${facts.length || i.attention ? `<section class="facts"><h2>En bref</h2><dl>${facts.map(f => `<div><dt>${f[0]}</dt><dd>${esc(f[1])}</dd></div>`).join('')}</dl>${i.attention ? `<p class="warn"><b>Attention.</b> ${esc(i.attention)}</p>` : ''}</section>` : ''}
+    </div>
+    ${all.length > 1 ? `<nav class="wrap pn" aria-label="Autres fiches"><a href="#${esc(prev.id)}">‹ ${esc(prev.fr)}</a><a href="#${esc(next.id)}">${esc(next.fr)} ›</a></nav>` : ''}`;
+}
+$('fiche').addEventListener('click', e => {
+  const it = items.find(i => i.id === page), b = e.target.closest('button'); if (!b || !it) return;
+  if (b.dataset.thumb) {
+    const k = +b.dataset.thumb, big = $('fiche').querySelector('.big');
+    big.firstElementChild.src = src(it.photos[k]); big.dataset.photo = k;
+    for (const t of b.parentElement.children) t === b ? t.setAttribute('aria-current', 'true') : t.removeAttribute('aria-current');
+  } else if (b.dataset.photo) { if (it.photos.length) openView(it, +b.dataset.photo); }
+  else if (b.id === 'fSel') { sel.has(it.id) ? sel.delete(it.id) : sel.add(it.id); renderSel(); }
+  else if (b.id === 'fPrint') openPrint([it], true);
+  else if (b.id === 'fEdit') openEdit(it);
+});
+
+/* ---------- Ordre (admin) ---------- */
+async function place(id, to) {
+  const ids = inCat().map(i => i.id), from = ids.indexOf(id);
+  to = Math.max(0, Math.min(ids.length - 1, to));
+  if (from < 0 || !Number.isFinite(to)) return render();
+  ids.splice(to, 0, ...ids.splice(from, 1));
+  const key = 'ordre:' + cat;
+  await store([[key, {id: key, ordre: ids}]]);
+}
+const cardOf = id => [...$('grid').children].find(c => c.dataset.id === id);
+$('grid').addEventListener('click', async e => {
+  const b = e.target.closest('[data-move]'); if (!b) return;
+  const id = b.closest('.card').dataset.id, d = +b.dataset.move;
+  await place(id, inCat().findIndex(i => i.id === id) + d);
+  const c = cardOf(id), again = c?.querySelector(`[data-move="${d}"]`);
+  c?.scrollIntoView({block: 'nearest'}); (again?.disabled ? c.querySelector('.place input') : again)?.focus({preventScroll: true});
+});
+let drag = null;
+$('grid').addEventListener('dragstart', e => {
+  const c = e.target.closest?.('.card'); if (!c || !admin) return;
+  drag = c.dataset.id; e.dataTransfer.effectAllowed = 'move'; e.dataTransfer.setData('text/plain', drag); c.classList.add('drag');
+});
+$('grid').addEventListener('dragover', e => {
+  const c = e.target.closest('.card'); if (!drag) return;
+  e.preventDefault();
+  for (const x of $('grid').children) x.classList.toggle('over', x === c && c.dataset.id !== drag);
+});
+$('grid').addEventListener('drop', e => {
+  const c = e.target.closest('.card'); if (!drag) return;
+  e.preventDefault();
+  const id = drag; drag = null;
+  if (c && c.dataset.id !== id) place(id, inCat().findIndex(i => i.id === c.dataset.id));
+});
+$('grid').addEventListener('dragend', () => { drag = null; for (const x of $('grid').children) x.classList.remove('drag', 'over'); });
+$('catOrder').addEventListener('click', async e => {
+  const b = e.target.closest('[data-cat]'); if (!b) return;
+  const l = [...cats], n = l.indexOf(b.dataset.cat), c = l.splice(n, 1)[0];
+  l.splice(n + +b.dataset.d, 0, c);
+  await store([[CATKEY, {id: CATKEY, ordre: l}]]);
+});
+
 function renderSel() {
   const ids = new Set(items.map(i => i.id));
   for (const id of sel) if (!ids.has(id)) sel.delete(id);
@@ -98,29 +205,34 @@ function renderSel() {
     const on = sel.has(li.dataset.id);
     li.classList.toggle('on', on); li.querySelector('.pick input').checked = on;
   }
+  if ($('fSel')) $('fSel').textContent = sel.has(page) ? 'Retirer de la sélection' : 'Ajouter à la sélection';
   $('bar').hidden = !sel.size;
   $('count').textContent = `${sel.size} sélectionné${sel.size > 1 ? 's' : ''}`;
   const l = shown();
   $('selAll').textContent = l.length && l.every(i => sel.has(i.id)) ? 'Tout désélectionner' : 'Tout sélectionner';
 }
 function route() {
-  const h = location.hash.slice(1);
-  if (CATS[h]) cat = h;
-  $('q').value = '';
+  const h = location.hash.slice(1), it = items.find(i => i.id === h), was = page;
+  if (it) { cat = it.cat; page = it.id; if (!was) back = scrollY; }
+  else {
+    const c = CATS[h] ? h : cats[0];
+    if (c !== cat) { $('q').value = ''; back = 0; }
+    cat = c; page = null;
+  }
   render();
+  scrollTo({top: page || !was ? 0 : back, behavior: 'instant'});
 }
+let back = 0;
 addEventListener('hashchange', route);
-$('q').addEventListener('input', render);
+$('q').addEventListener('input', () => { renderList(); renderSel(); });
 $('grid').addEventListener('change', e => {
   const id = e.target.closest('.card').dataset.id;
+  if (e.target.type === 'number') return void place(id, Math.round(e.target.valueAsNumber) - 1);
   e.target.checked ? sel.add(id) : sel.delete(id);
   renderSel();
 });
 $('grid').addEventListener('click', e => {
-  const li = e.target.closest('.card'); if (!li) return;
-  const it = items.find(i => i.id === li.dataset.id);
-  if (e.target.closest('.ed')) openEdit(it);
-  else if (e.target.closest('.mosaic') && it.photos.length) openView(it);
+  if (e.target.closest('.ed')) openEdit(items.find(i => i.id === e.target.closest('.card').dataset.id));
 });
 $('selAll').onclick = () => {
   const l = shown(), all = l.length && l.every(i => sel.has(i.id));
@@ -142,12 +254,12 @@ function toast(msg, undo) {
 let viewing;
 const slide = () => Math.round($('slides').scrollLeft / ($('slides').clientWidth || 1));
 function caption() { $('vCr').textContent = `Photo ${slide() + 1} sur ${viewing.photos.length}` + (viewing.photos[slide()]?.credit ? `, ${viewing.photos[slide()].credit}` : ''); }
-function openView(it) {
+function openView(it, n = 0) {
   viewing = it;
   $('vFr').textContent = it.fr; $('vAr').textContent = it.ar;
   $('slides').innerHTML = it.photos.map((p, n) => `<img src="${esc(src(p))}" alt="${esc(it.fr)}, photo ${n + 1}">`).join('');
   $('prev').hidden = $('next').hidden = it.photos.length < 2;
-  $('view').showModal(); $('slides').scrollLeft = 0; caption();
+  $('view').showModal(); $('slides').scrollTo({left: n * $('slides').clientWidth, behavior: 'instant'}); caption();
 }
 const go = d => { const n = viewing.photos.length; $('slides').scrollLeft = ((slide() + d + n) % n) * $('slides').clientWidth; };
 $('prev').onclick = () => go(-1);
@@ -158,26 +270,35 @@ $('view').addEventListener('keydown', e => {
 });
 
 /* ---------- Impression ---------- */
-const picked = () => Object.keys(CATS).flatMap(c => items.filter(i => i.cat === c && sel.has(i.id)));
+let toPrint = [];
 const opt = n => $('printForm').elements[n].value;
 function pages() {
-  const n = Math.ceil(sel.size / +opt('size'));
-  $('pages').textContent = `${sel.size} fiche${sel.size > 1 ? 's' : ''}, ${n} page${n > 1 ? 's' : ''} A4.`;
+  // 9 par page : trop petit pour y mettre du texte.
+  const tx = $('printForm').elements.tx;
+  tx[1].disabled = opt('size') === '9'; if (tx[1].disabled) tx[0].checked = true;
+  const k = toPrint.length, n = Math.ceil(k / +opt('size'));
+  $('pages').textContent = `${k} fiche${k > 1 ? 's' : ''}, ${n} page${n > 1 ? 's' : ''} A4.`;
 }
 $('printForm').addEventListener('change', pages);
-$('printBtn').onclick = () => { pages(); $('printDlg').showModal(); };
+function openPrint(list, full) {
+  toPrint = list; $('printForm').reset();
+  if (full) { const f = $('printForm').elements; f.size.value = '1'; f.ph.value = 'all'; f.tx.value = '1'; }
+  $('printT').textContent = full ? 'Imprimer cette fiche' : 'Imprimer la sélection';
+  pages(); $('printDlg').showModal();
+}
+$('printBtn').onclick = () => openPrint(items.filter(i => sel.has(i.id)));
 $('printForm').addEventListener('submit', async e => {
   e.preventDefault();
-  const per = +opt('size'), all = opt('ph') === 'all', list = picked(), b = $('goPrint');
+  const per = +opt('size'), all = opt('ph') === 'all', list = toPrint, tx = opt('tx') === '1', b = $('goPrint');
   b.disabled = true; b.textContent = 'Préparation…';
   let html = '';
   for (let i = 0; i < list.length; i += per) html += `<div class="sheet s${per}">${list.slice(i, i + per).map(it => {
     const ph = it.photos.slice(0, all ? 6 : 1), cr = [...new Set(ph.map(p => p.credit).filter(Boolean))].join(' ; ');
-    return `<div class="fiche"><div class="ph ${ph.length > 1 ? 'many' : ''}">${ph.map(p => `<img src="${esc(src(p))}" alt="">`).join('')}</div><h3>${esc(it.fr)}</h3><p lang="ar" dir="rtl">${esc(it.ar)}</p><small>${esc(cr)}</small></div>`;
+    return `<div class="fiche"><div class="ph ${ph.length > 1 ? 'many' : ''}">${ph.map(p => `<img src="${esc(src(p))}" alt="">`).join('')}</div><h3>${esc(it.fr)}</h3><p lang="ar" dir="rtl">${esc(it.ar)}</p>${tx ? `<div class="tx">${it.desc ? `<p>${esc(it.desc)}</p>` : ''}${it.util?.length ? `<p><b>Utilité :</b> ${esc(it.util.join(' ; '))}.</p>` : ''}${it.attention ? `<p><b>Attention :</b> ${esc(it.attention)}</p>` : ''}</div>` : ''}<small>${esc(cr)}</small></div>`;
   }).join('')}</div>`;
   $('print').innerHTML = html;
   await Promise.all([...$('print').querySelectorAll('img')].map(i => i.decode().catch(() => {})));
-  await Promise.all(['400 20px "Young Serif"', '400 20px Amiri'].map(f => document.fonts.load(f, f.includes('Amiri') ? 'ا' : 'a').catch(() => {})));
+  await Promise.all(['a', 'ا'].map(t => document.fonts.load('600 20px Alexandria', t).catch(() => {})));
   b.disabled = false; b.textContent = 'Imprimer';
   $('printDlg').close();
   print();
@@ -192,11 +313,16 @@ $('loginForm').addEventListener('submit', e => {
 });
 $('quitAdmin').onclick = () => { admin = false; mem.set('admin', ''); render(); };
 
+const FIELDS = [['desc', 'eDesc'], ['sci', 'eSci'], ['taille', 'eTaille'], ['periode', 'ePeriode'], ['lieu', 'eLieu'], ['attention', 'eAttention']];
+const lines = t => t.split('\n').map(x => x.trim()).filter(Boolean);
 let cur, draft;
 function openEdit(it) {
   cur = it; draft = it ? [...it.photos] : [];
   $('editT').textContent = it ? 'Modifier la fiche' : CATS[cat].add;
   $('eFr').value = it?.fr || ''; $('eAr').value = it?.ar || '';
+  for (const [k, f] of FIELDS) $(f).value = it?.[k] || '';
+  $('eUtil').value = (it?.util || []).join('\n');
+  $('ePerL').textContent = CATS[it?.cat || cat].per;
   $('eDel').hidden = !it; resetDel(); $('editErr').textContent = '';
   drawPhotos(); $('edit').showModal();
 }
@@ -241,26 +367,34 @@ $('editForm').addEventListener('submit', async e => {
   e.preventDefault();
   const fr = $('eFr').value.trim(), ar = $('eAr').value.trim();
   if (!fr || !ar) return void ($('editErr').textContent = 'Indiquez le nom en français et en arabe.');
-  const it = {id: cur?.id || `n${Date.now()}`, cat: cur?.cat || cat, fr, ar, photos: draft, created: cur?.created || Date.now()};
-  if (!cur) $('q').value = '';
-  if (await store([[it.id, it]])) { $('edit').close(); toast('Enregistré.'); }
+  const it = {id: cur?.id || `n${Date.now()}`, cat: cur?.cat || cat, fr, ar, photos: draft, created: cur?.created || Date.now(), util: lines($('eUtil').value)};
+  for (const [k, f] of FIELDS) it[k] = $(f).value.trim();
+  if (await store([[it.id, it]])) { $('edit').close(); toast('Enregistré.'); if (!cur) { $('q').value = ''; page ? location.hash = cat : render(); } }
   else $('editErr').textContent = 'Enregistrement impossible.';
 });
 $('eDel').onclick = async () => {
   if (!$('eDel').classList.contains('sure')) { $('eDel').classList.add('sure'); $('eDel').textContent = 'Confirmer la suppression'; return; }
-  const it = cur, before = edits.get(it.id), base = ITEMS.some(i => i.id === it.id);
+  const it = cur, wasPage = page, before = edits.get(it.id), base = BASE.some(i => i.id === it.id);
   if (await store([[it.id, base ? {id: it.id, deleted: true} : null]])) {
-    $('edit').close(); toast(`Fiche supprimée : ${it.fr}.`, () => store([[it.id, before || null]]));
+    $('edit').close(); if (wasPage) location.hash = cat;
+    toast(`Fiche supprimée : ${it.fr}.`, () => store([[it.id, before || null]]));
   }
 };
 $('addBtn').onclick = () => openEdit(null);
 
 /* Sauvegarde / restauration */
+// Les anciennes sauvegardes n'ont pas ces champs : on garde alors le texte d'origine.
+const texts = x => {
+  const o = {};
+  for (const [k] of FIELDS) if (k in x) o[k] = String(x[k]);
+  if (Array.isArray(x.util)) o.util = x.util.map(String);
+  return o;
+};
 const toData = b => new Promise((ok, ko) => { const r = new FileReader(); r.onload = () => ok(r.result); r.onerror = ko; r.readAsDataURL(b); });
 const toBlob = d => { const b = atob(d.split(',')[1]), a = Uint8Array.from(b, c => c.charCodeAt(0)); return new Blob([a], {type: 'image/jpeg'}); };
 $('exportBtn').onclick = async () => {
   const out = [];
-  for (const e of edits.values()) out.push(e.deleted ? e : {...e, photos: await Promise.all(e.photos.map(async p => p.blob ? {data: await toData(p.blob)} : p))});
+  for (const e of edits.values()) out.push(e.deleted || e.ordre ? e : {...e, photos: await Promise.all(e.photos.map(async p => p.blob ? {data: await toData(p.blob)} : p))});
   const a = document.createElement('a');
   a.href = URL.createObjectURL(new Blob([JSON.stringify({version: 1, edits: out})], {type: 'application/json'}));
   a.download = 'sauvegarde-fleurs-oiseaux-arbres.json'; a.click();
@@ -276,9 +410,10 @@ $('importFile').addEventListener('change', async e => {
     list = JSON.parse(await f.text()).edits.map(x => {
       if (typeof x.id !== 'string') throw 0;
       if (x.deleted) return [x.id, {id: x.id, deleted: true}];
+      if (x.id.startsWith('ordre:')) return [x.id, {id: x.id, ordre: x.ordre.map(String)}];
       if (!CATS[x.cat] || !x.fr || !x.ar) throw 0;
       const photos = x.photos.map(p => p.data ? {blob: toBlob(p.data)} : base.get(p.src)).filter(Boolean);
-      return [x.id, {id: x.id, cat: x.cat, fr: String(x.fr), ar: String(x.ar), photos, created: +x.created || 0}];
+      return [x.id, {id: x.id, cat: x.cat, fr: String(x.fr), ar: String(x.ar), photos, created: +x.created || 0, ...texts(x)}];
     });
   } catch { return toast('Ce fichier n’est pas une sauvegarde de ce site.'); }
   const old = new Map(edits), next = new Map(list);
