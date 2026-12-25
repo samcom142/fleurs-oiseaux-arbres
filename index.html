@@ -1,0 +1,138 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="robots" content="noindex">
+<title>Fleurs, oiseaux et arbres</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+
+<main id="gate">
+  <form id="gateForm">
+    <h1>Fleurs, oiseaux et arbres</h1>
+    <label for="gatePw">Mot de passe</label>
+    <input id="gatePw" type="password" autocomplete="current-password" autocapitalize="off" autocorrect="off" spellcheck="false" required>
+    <p class="err" id="gateErr" role="alert"></p>
+    <button class="btn">Entrer</button>
+  </form>
+</main>
+
+<div id="app" hidden>
+  <header>
+    <div class="wrap">
+      <nav id="tabs" aria-label="Catégories">
+        <a href="#fleurs">Fleurs <span lang="ar" dir="rtl">زهور</span></a>
+        <a href="#oiseaux">Oiseaux <span lang="ar" dir="rtl">طيور</span></a>
+        <a href="#arbres">Arbres <span lang="ar" dir="rtl">أشجار</span></a>
+      </nav>
+      <div class="tools">
+        <label class="sr" for="q">Rechercher</label>
+        <input id="q" type="search" placeholder="Rechercher un nom" autocomplete="off">
+        <button class="btn line" id="selAll">Tout sélectionner</button>
+        <button class="btn line" id="adminBtn">Espace admin</button>
+      </div>
+    </div>
+  </header>
+
+  <section id="adminBar" hidden>
+    <div class="wrap">
+      <p><b>Espace admin</b><span id="saveNote">Les modifications sont gardées sur cet appareil.</span></p>
+      <div class="row">
+        <button class="btn" id="addBtn"></button>
+        <button class="btn line" id="exportBtn">Sauvegarder dans un fichier</button>
+        <button class="btn line" id="importBtn">Restaurer un fichier</button>
+        <button class="btn line" id="quitAdmin">Quitter l’admin</button>
+        <input type="file" id="importFile" accept=".json,application/json" hidden>
+      </div>
+    </div>
+  </section>
+
+  <main class="wrap">
+    <ul id="grid"></ul>
+    <p id="empty" hidden></p>
+  </main>
+
+  <footer class="wrap">
+    <button class="link" id="creditsBtn">Crédits des photos</button>
+    <button class="link" id="logout">Se déconnecter</button>
+  </footer>
+
+  <div id="bar" hidden>
+    <p id="count" aria-live="polite"></p>
+    <button class="btn line" id="clearSel">Vider</button>
+    <button class="btn" id="printBtn">Imprimer</button>
+  </div>
+</div>
+
+<dialog id="view" aria-label="Photos">
+  <button class="close" data-close aria-label="Fermer">×</button>
+  <div id="slides" tabindex="0"></div>
+  <div class="cap">
+    <button class="btn line" id="prev" aria-label="Photo précédente">‹</button>
+    <div><h2 id="vFr"></h2><p id="vAr" lang="ar" dir="rtl"></p><small id="vCr"></small></div>
+    <button class="btn line" id="next" aria-label="Photo suivante">›</button>
+  </div>
+</dialog>
+
+<dialog id="login" aria-labelledby="loginT">
+  <form id="loginForm">
+    <h2 id="loginT">Espace admin</h2>
+    <label for="adminPw">Mot de passe</label>
+    <input id="adminPw" type="password" autocomplete="current-password" autocapitalize="off" autocorrect="off" spellcheck="false" required>
+    <p class="err" id="loginErr" role="alert"></p>
+    <div class="row end"><button type="button" class="btn line" data-close>Annuler</button><button class="btn">Ouvrir</button></div>
+  </form>
+</dialog>
+
+<dialog id="edit" aria-labelledby="editT">
+  <form id="editForm">
+    <h2 id="editT"></h2>
+    <div class="two">
+      <div><label for="eFr">Nom en français</label><input id="eFr" required maxlength="60" autocomplete="off"></div>
+      <div><label for="eAr">Nom en arabe</label><input id="eAr" required maxlength="60" lang="ar" dir="rtl" autocomplete="off"></div>
+    </div>
+    <p class="lab">Photos <small>La première photo est la principale.</small></p>
+    <ul id="ePhotos"></ul>
+    <label class="btn line file">Ajouter des photos<input type="file" id="eFile" accept="image/*" multiple></label>
+    <p class="err" id="editErr" role="alert"></p>
+    <div class="row end">
+      <button type="button" class="btn danger" id="eDel">Supprimer</button>
+      <button type="button" class="btn line" data-close>Annuler</button>
+      <button class="btn">Enregistrer</button>
+    </div>
+  </form>
+</dialog>
+
+<dialog id="printDlg" aria-labelledby="printT">
+  <form id="printForm">
+    <h2 id="printT">Imprimer la sélection</h2>
+    <fieldset><legend>Taille</legend>
+      <label><input type="radio" name="size" value="1"> Grand, 1 par page</label>
+      <label><input type="radio" name="size" value="4" checked> Moyen, 4 par page</label>
+      <label><input type="radio" name="size" value="9"> Petit, 9 par page</label>
+    </fieldset>
+    <fieldset><legend>Photos</legend>
+      <label><input type="radio" name="ph" value="1" checked> La photo principale</label>
+      <label><input type="radio" name="ph" value="all"> Toutes les photos</label>
+    </fieldset>
+    <p id="pages"></p>
+    <div class="row end"><button type="button" class="btn line" data-close>Annuler</button><button class="btn" id="goPrint">Imprimer</button></div>
+  </form>
+</dialog>
+
+<dialog id="credits" aria-labelledby="crT">
+  <h2 id="crT">Crédits des photos</h2>
+  <p>Photos des exemples : iNaturalist, licences CC0 et CC BY 4.0, redimensionnées.</p>
+  <ul id="crList"></ul>
+  <div class="row end"><button class="btn" data-close>Fermer</button></div>
+</dialog>
+
+<div id="toast" role="status" hidden><span></span><button class="link">Annuler</button></div>
+<div id="print"></div>
+
+<script src="data.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
