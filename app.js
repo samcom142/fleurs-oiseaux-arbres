@@ -38,7 +38,54 @@ const BASE = ITEMS.map(i => ({...i, ...TEXTES[i.id]}));
 const CATKEY = 'ordre:categories';
 let db = null, edits = new Map(), items = [], cats = Object.keys(CATS);
 const req = r => new Promise((ok, ko) => { r.onsuccess = () => ok(r.result); r.onerror = () => ko(r.error); });
+/* Deux rangements possibles :
+   - publié sur Claude (CLOUD) : base partagée, les visiteurs voient les changements ;
+   - ailleurs (GitHub Pages, fichier local) : IndexedDB, sur cet appareil seulement. */
+const CLOUD = typeof window.claude?.use === 'function';
+const col = {ref: null, assets: null, ready: false};
+const docId = id => id.replace(':', '_');
+async function openCloud() {
+  const note = t => $('saveNote').textContent = t;
+  note('Chargement des modifications…');
+  const late = setTimeout(() => note('Les modifications enregistrées ne se chargent pas. Rechargez la page avant de modifier.'), 10000);
+  const cdb = await claude.use('db');
+  if (!cdb) { clearTimeout(late); return note('Connectez-vous à Claude pour voir et enregistrer les modifications.'); }
+  col.assets = await claude.use('assets');
+  col.ref = cdb.collection('fiches');
+  col.ref.onSnapshot(snap => {
+    if (snap.metadata?.fromCache && !snap.docs.length) return;
+    clearTimeout(late);
+    if (!snap.metadata?.fromCache) col.ready = true;
+    note('Les modifications sont partagées avec toutes les personnes qui ont accès au site.');
+    const next = new Map(snap.docs.map(d => d.data()).filter(e => typeof e?.id === 'string').map(e => [e.id, e]));
+    const flat = m => JSON.stringify([...m].sort((a, b) => a[0] < b[0] ? -1 : 1));
+    if (flat(next) === flat(edits)) return;
+    edits = next; merge(); render();
+  }, () => { clearTimeout(late); note('Les modifications enregistrées ne se chargent pas. Rechargez la page.'); });
+}
+async function saveCloud(list) {
+  if (!col.ready) throw new Error('Les modifications ne sont pas encore chargées. Réessayez dans un instant.');
+  const out = [];
+  for (const [id, e] of list) {
+    if (!e) { await col.ref.doc(docId(id)).delete(); out.push([id, null]); continue; }
+    const c = {...e};
+    if (e.photos) {
+      c.photos = [];
+      for (const p of e.photos) {
+        if (!p.blob) { c.photos.push({...p}); continue; }
+        if (!col.assets) throw new Error('Seul le propriétaire du site peut ajouter des photos.');
+        // On garde l'adresse sur l'objet : un second essai ne renvoie pas la même photo.
+        p.asset ??= (await col.assets.upload(p.blob)).id;
+        c.photos.push({asset: p.asset});
+      }
+    }
+    await col.ref.doc(docId(id)).set(JSON.parse(JSON.stringify(c)));
+    out.push([id, c]);
+  }
+  return out;
+}
 async function openDb() {
+  if (CLOUD) { openCloud().catch(() => $('saveNote').textContent = 'Les modifications ne peuvent pas être enregistrées ici.'); return; }
   try {
     const r = indexedDB.open('fleurs-oiseaux-arbres', 1);
     r.onupgradeneeded = () => r.result.createObjectStore('edits', {keyPath: 'id'});
@@ -48,6 +95,7 @@ async function openDb() {
   if (!db) $('saveNote').textContent = 'Attention : ce navigateur ne garde pas les modifications après fermeture.';
 }
 async function save(list) {
+  if (CLOUD) list = await saveCloud(list);
   if (db) await new Promise((ok, ko) => {
     const t = db.transaction('edits', 'readwrite');
     for (const [id, e] of list) e ? t.objectStore('edits').put(e) : t.objectStore('edits').delete(id);
@@ -70,6 +118,7 @@ function merge() {
 }
 const urls = new WeakMap();
 const src = p => {
+  if (p.asset) return '/_blob/' + encodeURIComponent(p.asset);
   if (!p.blob) return p.src;
   if (!urls.has(p.blob)) urls.set(p.blob, URL.createObjectURL(p.blob));
   return urls.get(p.blob);
@@ -270,6 +319,8 @@ $('view').addEventListener('keydown', e => {
 });
 
 /* ---------- Impression ---------- */
+const PRINT = CLOUD ? 'Créer le PDF à imprimer' : 'Imprimer';
+$('goPrint').textContent = PRINT;
 let toPrint = [];
 const opt = n => $('printForm').elements[n].value;
 function pages() {
@@ -291,6 +342,12 @@ $('printForm').addEventListener('submit', async e => {
   e.preventDefault();
   const per = +opt('size'), all = opt('ph') === 'all', list = toPrint, tx = opt('tx') === '1', b = $('goPrint');
   b.disabled = true; b.textContent = 'Préparation…';
+  if (CLOUD) {
+    try { await savePdf(list, per, all, tx); $('printDlg').close(); }
+    catch (e) { $('pages').textContent = e?.message?.startsWith('Le PDF') ? e.message : 'Le PDF n’a pas été enregistré. Réessayez.'; }
+    b.disabled = false; b.textContent = PRINT;
+    return;
+  }
   let html = '';
   for (let i = 0; i < list.length; i += per) html += `<div class="sheet s${per}">${list.slice(i, i + per).map(it => {
     const ph = it.photos.slice(0, all ? 6 : 1), cr = [...new Set(ph.map(p => p.credit).filter(Boolean))].join(' ; ');
@@ -299,12 +356,84 @@ $('printForm').addEventListener('submit', async e => {
   $('print').innerHTML = html;
   await Promise.all([...$('print').querySelectorAll('img')].map(i => i.decode().catch(() => {})));
   await Promise.all(['a', 'ا'].map(t => document.fonts.load('600 20px Alexandria', t).catch(() => {})));
-  b.disabled = false; b.textContent = 'Imprimer';
+  b.disabled = false; b.textContent = PRINT;
   $('printDlg').close();
   print();
 });
 
+/* Sur Claude, la page n'a pas le droit d'ouvrir la fenêtre d'impression :
+   on dessine les pages A4 et on propose un PDF. */
+async function savePdf(list, per, all, tx) {
+  const dl = await claude.use('downloads');
+  if (!dl) throw new Error('Le PDF n’est pas disponible ici. Ouvrez le site connecté à Claude.');
+  await Promise.all(['a', 'ا'].map(t => document.fonts.load('600 20px Alexandria', t)).concat(document.fonts.load('400 20px Figtree', 'a')));
+  const sheets = [];
+  for (let i = 0; i < list.length; i += per) sheets.push(await drawSheet(list.slice(i, i + per), per, all, tx));
+  await dl.save({filename: list.length === 1 ? `${norm(list[0].fr).replace(/[^a-z0-9]+/g, '-')}.pdf` : 'fleurs-oiseaux-arbres.pdf', data: jpegPdf(sheets)});
+}
+const loadImg = u => new Promise(ok => { const i = new Image(); i.onload = () => ok(i); i.onerror = () => ok(null); i.src = u; });
+async function drawSheet(list, per, all, tx) {
+  const W = 1654, H = 2339, mm = W / 210, M = 10 * mm, G = 6 * mm, k = Math.sqrt(per); // A4 à 200 ppp
+  const c = document.createElement('canvas'); c.width = W; c.height = H;
+  const x = c.getContext('2d'); x.fillStyle = '#fff'; x.fillRect(0, 0, W, H);
+  const cw = (W - 2 * M - (k - 1) * G) / k, ch = (H - 2 * M - (k - 1) * G) / k;
+  const [fr, ar, txt, cr] = {1: [96, 88, 37, 22], 4: [46, 46, 25, 16], 9: [33, 35, 0, 13]}[per];
+  const wrap = (t, font, w) => {
+    x.font = font; const out = ['']; 
+    for (const word of t.split(/\s+/)) { const l = out[out.length - 1], n = l ? l + ' ' + word : word; x.measureText(n).width > w && l ? out.push(word) : out[out.length - 1] = n; }
+    return out;
+  };
+  for (const [n, it] of list.entries()) {
+    const X = M + (n % k) * (cw + G), Y = M + Math.floor(n / k) * (ch + G), P = 3 * mm, w = cw - 2 * P;
+    x.strokeStyle = '#999'; x.lineWidth = 3; x.beginPath(); x.roundRect(X, Y, cw, ch, 3 * mm); x.stroke();
+    const ph = it.photos.slice(0, all ? 6 : 1), rows = [];
+    const add = (t, font, size, lh, align = 'center') => { for (const l of wrap(t, font, w)) rows.push({l, font, h: size * lh, align}); };
+    add(it.fr, `650 ${fr}px Alexandria`, fr, 1.25);
+    add(it.ar, `500 ${ar}px Alexandria`, ar, 1.5);
+    if (tx && txt) for (const t of [it.desc, it.util?.length && `Utilité : ${it.util.join(' ; ')}.`, it.attention && `Attention : ${it.attention}`]) if (t) { rows.push({l: '', h: txt * .4}); add(t, `400 ${txt}px Figtree`, txt, 1.4, 'left'); }
+    const cred = [...new Set(ph.map(p => p.credit).filter(Boolean))].join(' ; ');
+    if (cred) { rows.push({l: '', h: cr * .4}); add(cred, `400 ${cr}px Figtree`, cr, 1.3); }
+    const th = rows.reduce((s, q) => s + q.h, 0), ih = ch - 2 * P - th - 2 * mm;
+    const cols = ph.length > 1 ? 2 : 1, odd = ph.length > 1 && ph.length % 2, nr = Math.ceil((ph.length + (odd ? 1 : 0)) / cols), g = 2 * mm;
+    for (const [j, p] of ph.entries()) {
+      const im = await loadImg(src(p)); if (!im) continue;
+      const cell = odd && j ? j + 1 : j, iw = odd && !j ? w : (w - (cols - 1) * g) / cols, h = (ih - (nr - 1) * g) / nr;
+      const ix = X + P + (cell % cols) * (iw + g), iy = Y + P + Math.floor(cell / cols) * (h + g);
+      const z = Math.max(iw / im.naturalWidth, h / im.naturalHeight), sw = iw / z, sh = h / z;
+      x.save(); x.beginPath(); x.roundRect(ix, iy, iw, h, 1.5 * mm); x.clip();
+      x.drawImage(im, (im.naturalWidth - sw) / 2, (im.naturalHeight - sh) * .3, sw, sh, ix, iy, iw, h); x.restore();
+    }
+    let y = Y + P + ih + 2 * mm; x.fillStyle = '#1d1a1c'; x.textBaseline = 'middle';
+    for (const q of rows) {
+      if (q.l) { x.font = q.font; x.textAlign = q.align; x.direction = /[\u0600-\u06ff]/.test(q.l) ? 'rtl' : 'ltr'; x.fillText(q.l, q.align === 'left' ? X + P : X + cw / 2, y + q.h / 2); }
+      y += q.h;
+    }
+  }
+  const blob = await new Promise(ok => c.toBlob(ok, 'image/jpeg', .88));
+  return {w: W, h: H, bytes: new Uint8Array(await blob.arrayBuffer())};
+}
+// PDF minimal : une image JPEG pleine page A4 par feuille.
+function jpegPdf(sheets) {
+  const enc = new TextEncoder(), parts = [], off = []; let pos = 0;
+  const put = d => { const b = typeof d === 'string' ? enc.encode(d) : d; parts.push(b); pos += b.length; };
+  const obj = (n, ...body) => { off[n] = pos; put(`${n} 0 obj\n`); body.forEach(put); put('\nendobj\n'); };
+  put('%PDF-1.4\n');
+  obj(1, '<</Type/Catalog/Pages 2 0 R>>');
+  obj(2, `<</Type/Pages/Count ${sheets.length}/Kids[${sheets.map((_, i) => `${3 + i * 3} 0 R`).join(' ')}]>>`);
+  sheets.forEach((s, i) => {
+    const n = 3 + i * 3, draw = 'q 595.28 0 0 841.89 0 0 cm /I Do Q';
+    obj(n, `<</Type/Page/Parent 2 0 R/MediaBox[0 0 595.28 841.89]/Resources<</XObject<</I ${n + 1} 0 R>>>>/Contents ${n + 2} 0 R>>`);
+    obj(n + 1, `<</Type/XObject/Subtype/Image/Width ${s.w}/Height ${s.h}/ColorSpace/DeviceRGB/BitsPerComponent 8/Filter/DCTDecode/Length ${s.bytes.length}>>\nstream\n`, s.bytes, '\nendstream');
+    obj(n + 2, `<</Length ${draw.length}>>\nstream\n${draw}\nendstream`);
+  });
+  const x = pos;
+  put(`xref\n0 ${off.length}\n0000000000 65535 f \n${off.slice(1).map(o => String(o).padStart(10, '0') + ' 00000 n \n').join('')}trailer\n<</Size ${off.length}/Root 1 0 R>>\nstartxref\n${x}\n%%EOF`);
+  return new Blob(parts, {type: 'application/pdf'});
+}
+
 /* ---------- Admin ---------- */
+// Sauvegarde par fichier : inutile sur Claude, où tout est déjà partagé.
+if (CLOUD) $('exportBtn').hidden = $('importBtn').hidden = true;
 $('adminBtn').onclick = () => { $('loginForm').reset(); $('loginErr').textContent = ''; $('login').showModal(); };
 $('loginForm').addEventListener('submit', e => {
   e.preventDefault();
@@ -351,7 +480,7 @@ async function shrink(file) {
   } finally { URL.revokeObjectURL(u); }
 }
 $('eFile').addEventListener('change', async e => {
-  const files = [...e.target.files], mine = draft, bad = [], ok = $('editForm').querySelector('.btn:not([type])');
+  const files = [...e.target.files], mine = draft, bad = [], ok = $('editForm').querySelector('button.btn:not([type])');
   e.target.value = ''; $('editErr').textContent = ''; ok.disabled = true;
   for (const f of files) try { mine.push({blob: await shrink(f)}); } catch { bad.push(f.name); }
   ok.disabled = false;
@@ -361,7 +490,11 @@ $('eFile').addEventListener('change', async e => {
 });
 const store = async (list) => {
   try { await save(list); return true; }
-  catch { toast('Enregistrement impossible : l’espace de stockage est peut-être plein.'); return false; }
+  catch (e) {
+    toast(CLOUD ? (/^(Les|Seul)/.test(e?.message) ? e.message : 'Enregistrement refusé. Seuls le propriétaire et les éditeurs du site peuvent modifier.')
+      : 'Enregistrement impossible : l’espace de stockage est peut-être plein.');
+    return false;
+  }
 };
 $('editForm').addEventListener('submit', async e => {
   e.preventDefault();
@@ -369,8 +502,12 @@ $('editForm').addEventListener('submit', async e => {
   if (!fr || !ar) return void ($('editErr').textContent = 'Indiquez le nom en français et en arabe.');
   const it = {id: cur?.id || `n${Date.now()}`, cat: cur?.cat || cat, fr, ar, photos: draft, created: cur?.created || Date.now(), util: lines($('eUtil').value)};
   for (const [k, f] of FIELDS) it[k] = $(f).value.trim();
-  if (await store([[it.id, it]])) { $('edit').close(); toast('Enregistré.'); if (!cur) { $('q').value = ''; page ? location.hash = cat : render(); } }
-  else $('editErr').textContent = 'Enregistrement impossible.';
+  const ok = $('editForm').querySelector('button.btn:not([type])');
+  ok.disabled = true; ok.textContent = 'Enregistrement…';
+  const saved = await store([[it.id, it]]);
+  ok.disabled = false; ok.textContent = 'Enregistrer';
+  if (saved) { $('edit').close(); toast('Enregistré.'); if (!cur) { $('q').value = ''; page ? location.hash = cat : render(); } }
+  else $('editErr').textContent = $('toast').firstElementChild.textContent;
 });
 $('eDel').onclick = async () => {
   if (!$('eDel').classList.contains('sure')) { $('eDel').classList.add('sure'); $('eDel').textContent = 'Confirmer la suppression'; return; }
@@ -426,10 +563,14 @@ $('creditsBtn').onclick = () => {
   $('crList').innerHTML = ITEMS.map(i => `<li><b>${esc(i.fr)}</b> : ${esc(i.photos.map(p => p.credit).join(' ; '))}</li>`).join('');
   $('credits').showModal();
 };
-$('logout').onclick = () => { mem.clear(); location.reload(); };
+$('logout').onclick = () => {
+  mem.clear(); sel.clear(); admin = false;
+  $('app').hidden = true; $('gate').hidden = false; $('gateForm').reset(); $('gateErr').textContent = ''; $('gatePw').focus();
+};
+let opened;
 async function enter() {
   mem.set('in', '1'); admin = mem.get('admin') === '1';
-  await openDb(); merge();
+  await (opened ??= openDb()); merge();
   $('gate').hidden = true; $('app').hidden = false; route();
 }
 $('gate').style.backgroundImage = `url("${GATE}")`;

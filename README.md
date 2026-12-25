@@ -8,6 +8,6 @@ Site statique (HTML, CSS, JavaScript), sans installation : ouvrir `index.html` o
 - `app.js` : mot de passe, fiches, sélection, impression, ordre, espace admin
 
 Les modifications faites dans l'espace admin sont enregistrées dans le navigateur utilisé (IndexedDB),
-pas dans ce dépôt. Le bouton « Sauvegarder dans un fichier » permet de les emporter ailleurs.
+pas dans ce dépôt (sur Claude, elles vont dans une base partagée). Le bouton « Sauvegarder dans un fichier » permet de les emporter ailleurs.
 
 Le mot de passe est vérifié dans le navigateur : il décourage les curieux mais ne protège pas des données sensibles.
